@@ -150,6 +150,18 @@ class ToolsConfig(Base):
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
 
 
+class UsageConfig(Base):
+    """Usage tracking and budget management configuration."""
+
+    enabled: bool = True
+    db_path: str = "~/.nanobot/usage.db"
+    daily_budget_usd: float | None = None  # None = unlimited
+    daily_token_limit: int | None = None  # None = unlimited
+    over_budget_action: str = "fallback"  # "block", "fallback", "warn"
+    fallback_model: str = "claude-haiku-4-5"
+    price_overrides: dict[str, dict[str, float]] = Field(default_factory=dict)
+
+
 class Config(BaseSettings):
     """Root configuration for nanobot."""
 
@@ -158,6 +170,7 @@ class Config(BaseSettings):
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    usage: UsageConfig = Field(default_factory=UsageConfig)
 
     @property
     def workspace_path(self) -> Path:

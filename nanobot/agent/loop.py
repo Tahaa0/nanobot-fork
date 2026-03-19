@@ -28,10 +28,12 @@ from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.providers.base import LLMProvider
 from nanobot.session.manager import Session, SessionManager
+from nanobot.usage.prices import lookup_price
 
 if TYPE_CHECKING:
     from nanobot.config.schema import ChannelsConfig, ExecToolConfig, WebSearchConfig
     from nanobot.cron.service import CronService
+    from nanobot.usage.tracker import UsageTracker
 
 
 class AgentLoop:
@@ -64,6 +66,7 @@ class AgentLoop:
         session_manager: SessionManager | None = None,
         mcp_servers: dict | None = None,
         channels_config: ChannelsConfig | None = None,
+        usage_tracker: UsageTracker | None = None,
     ):
         from nanobot.config.schema import ExecToolConfig, WebSearchConfig
 
@@ -72,6 +75,7 @@ class AgentLoop:
         self.provider = provider
         self.workspace = workspace
         self.model = model or provider.get_default_model()
+        self.usage_tracker = usage_tracker
         self.max_iterations = max_iterations
         self.context_window_tokens = context_window_tokens
         self.web_search_config = web_search_config or WebSearchConfig()
@@ -184,6 +188,9 @@ class AgentLoop:
         self,
         initial_messages: list[dict],
         on_progress: Callable[..., Awaitable[None]] | None = None,
+        channel: str | None = None,
+        user_id: str | None = None,
+        session_key: str | None = None,
     ) -> tuple[str | None, list[str], list[dict]]:
         """Run the agent iteration loop."""
         messages = initial_messages
@@ -194,13 +201,43 @@ class AgentLoop:
         while iteration < self.max_iterations:
             iteration += 1
 
+            # --- Pre-call: budget check ---
+            effective_model = self.model
+            if self.usage_tracker:
+                is_over, reason = self.usage_tracker.check_budget()
+                if is_over:
+                    action = self.usage_tracker.over_budget_action
+                    if action == "block":
+                        logger.warning("Budget exceeded (block): {}", reason)
+                        return f"Budget exceeded: {reason}", tools_used, messages
+                    elif action == "fallback":
+                        effective_model = self.usage_tracker.fallback_model
+                        logger.info("Budget exceeded, falling back to {}: {}", effective_model, reason)
+                        if on_progress and iteration == 1:
+                            await on_progress(f"[Budget: switching to {effective_model}]")
+                    else:  # warn
+                        logger.warning("Budget warning: {}", reason)
+                        if on_progress and iteration == 1:
+                            await on_progress(f"[Warning: {reason}]")
+
             tool_defs = self.tools.get_definitions()
 
             response = await self.provider.chat_with_retry(
                 messages=messages,
                 tools=tool_defs,
-                model=self.model,
+                model=effective_model,
             )
+
+            # --- Post-call: log usage ---
+            if self.usage_tracker and response.usage:
+                self.usage_tracker.log(
+                    model=effective_model,
+                    prompt_tokens=response.usage.get("prompt_tokens", 0),
+                    completion_tokens=response.usage.get("completion_tokens", 0),
+                    channel=channel,
+                    user_id=user_id,
+                    session_key=session_key,
+                )
 
             if response.has_tool_calls:
                 if on_progress:
@@ -377,7 +414,9 @@ class AgentLoop:
                 current_message=msg.content, channel=channel, chat_id=chat_id,
                 current_role=current_role,
             )
-            final_content, _, all_msgs = await self._run_agent_loop(messages)
+            final_content, _, all_msgs = await self._run_agent_loop(
+                messages, channel=channel, user_id=msg.sender_id, session_key=key,
+            )
             self._save_turn(session, all_msgs, 1 + len(history))
             self.sessions.save(session)
             self._schedule_background(self.memory_consolidator.maybe_consolidate_by_tokens(session))
@@ -412,6 +451,10 @@ class AgentLoop:
                 "/opus — Switch to Claude Opus",
                 "/sonnet — Switch to Claude Sonnet",
                 "/model — Show current model",
+                "/usage — Show today's usage (or /usage week)",
+                "/budget — Show/set daily budget (/budget 5.00 or /budget off)",
+                "/limit — Show/set daily token limit (/limit 100k or /limit off)",
+                "/cost — Show pricing for current model",
                 "/help — Show available commands",
             ]
             return OutboundMessage(
@@ -436,6 +479,17 @@ class AgentLoop:
                 channel=msg.channel, chat_id=msg.chat_id,
                 content=f"Current model: {self.model}",
             )
+
+        # --- Usage control commands ---
+        if cmd == "/usage" or cmd == "/usage week":
+            return self._handle_usage_command(msg, cmd)
+        if cmd.startswith("/budget"):
+            return self._handle_budget_command(msg, cmd)
+        if cmd.startswith("/limit"):
+            return self._handle_limit_command(msg, cmd)
+        if cmd == "/cost":
+            return self._handle_cost_command(msg)
+
         await self.memory_consolidator.maybe_consolidate_by_tokens(session)
 
         self._set_tool_context(msg.channel, msg.chat_id, msg.metadata.get("message_id"))
@@ -461,6 +515,7 @@ class AgentLoop:
 
         final_content, _, all_msgs = await self._run_agent_loop(
             initial_messages, on_progress=on_progress or _bus_progress,
+            channel=msg.channel, user_id=msg.sender_id, session_key=key,
         )
 
         if final_content is None:
@@ -479,6 +534,112 @@ class AgentLoop:
             channel=msg.channel, chat_id=msg.chat_id, content=final_content,
             metadata=msg.metadata or {},
         )
+
+    # --- Usage control command handlers ---
+
+    def _handle_usage_command(self, msg: InboundMessage, cmd: str) -> OutboundMessage:
+        """Handle /usage and /usage week."""
+        if not self.usage_tracker:
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Usage tracking is not enabled.",
+            )
+        if "week" in cmd:
+            summary = self.usage_tracker.get_weekly_usage()
+            text = self.usage_tracker.format_summary(summary, title="Last 7 days")
+        else:
+            text = self.usage_tracker.format_daily_report()
+        return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content=text)
+
+    def _handle_budget_command(self, msg: InboundMessage, cmd: str) -> OutboundMessage:
+        """Handle /budget <amount> or /budget off."""
+        if not self.usage_tracker:
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Usage tracking is not enabled.",
+            )
+        arg = cmd.replace("/budget", "").strip()
+        if not arg:
+            # Show current budget
+            b = self.usage_tracker.daily_budget_usd
+            text = f"Daily budget: ${b:.2f}" if b is not None else "Daily budget: unlimited"
+            return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content=text)
+        if arg == "off":
+            self.usage_tracker.daily_budget_usd = None
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Daily budget disabled.",
+            )
+        try:
+            amount = float(arg)
+            if amount <= 0:
+                raise ValueError
+            self.usage_tracker.daily_budget_usd = amount
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content=f"Daily budget set to ${amount:.2f}",
+            )
+        except ValueError:
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Usage: /budget <amount> or /budget off",
+            )
+
+    def _handle_limit_command(self, msg: InboundMessage, cmd: str) -> OutboundMessage:
+        """Handle /limit <tokens> or /limit off."""
+        if not self.usage_tracker:
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Usage tracking is not enabled.",
+            )
+        arg = cmd.replace("/limit", "").strip()
+        if not arg:
+            lim = self.usage_tracker.daily_token_limit
+            text = f"Daily token limit: {lim:,}" if lim is not None else "Daily token limit: unlimited"
+            return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content=text)
+        if arg == "off":
+            self.usage_tracker.daily_token_limit = None
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Daily token limit disabled.",
+            )
+        try:
+            # Support "100k" shorthand
+            multiplier = 1
+            clean = arg.lower().replace(",", "")
+            if clean.endswith("k"):
+                multiplier = 1000
+                clean = clean[:-1]
+            elif clean.endswith("m"):
+                multiplier = 1_000_000
+                clean = clean[:-1]
+            tokens = int(float(clean) * multiplier)
+            if tokens <= 0:
+                raise ValueError
+            self.usage_tracker.daily_token_limit = tokens
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content=f"Daily token limit set to {tokens:,}",
+            )
+        except ValueError:
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Usage: /limit <tokens> (e.g. /limit 100k) or /limit off",
+            )
+
+    def _handle_cost_command(self, msg: InboundMessage) -> OutboundMessage:
+        """Handle /cost — show price for current model."""
+        overrides = self.usage_tracker.price_overrides if self.usage_tracker else None
+        price = lookup_price(self.model, overrides)
+        if price:
+            text = (
+                f"Model: {self.model}\n"
+                f"  Input:  ${price['input']:.2f} / 1M tokens\n"
+                f"  Output: ${price['output']:.2f} / 1M tokens"
+            )
+        else:
+            text = f"Model: {self.model}\n  Pricing: unknown (tokens still tracked)"
+        return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content=text)
 
     def _save_turn(self, session: Session, messages: list[dict], skip: int) -> None:
         """Save new-turn messages into session, truncating large tool results."""

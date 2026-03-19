@@ -189,6 +189,10 @@ class TelegramChannel(BaseChannel):
         BotCommand("opus", "Switch to Claude Opus"),
         BotCommand("sonnet", "Switch to Claude Sonnet"),
         BotCommand("model", "Show current model"),
+        BotCommand("usage", "Show today's usage"),
+        BotCommand("budget", "Show/set daily budget"),
+        BotCommand("limit", "Show/set daily token limit"),
+        BotCommand("cost", "Show pricing for current model"),
     ]
 
     @classmethod
@@ -271,6 +275,10 @@ class TelegramChannel(BaseChannel):
         self._app.add_handler(CommandHandler("opus", self._forward_command))
         self._app.add_handler(CommandHandler("sonnet", self._forward_command))
         self._app.add_handler(CommandHandler("model", self._forward_command))
+        self._app.add_handler(CommandHandler("usage", self._forward_command))
+        self._app.add_handler(CommandHandler("budget", self._forward_command))
+        self._app.add_handler(CommandHandler("limit", self._forward_command))
+        self._app.add_handler(CommandHandler("cost", self._forward_command))
 
         # Add message handler for text, photos, voice, documents
         self._app.add_handler(
@@ -521,6 +529,10 @@ class TelegramChannel(BaseChannel):
             "/opus — Switch to Claude Opus\n"
             "/sonnet — Switch to Claude Sonnet\n"
             "/model — Show current model\n"
+            "/usage — Show today's usage (/usage week for weekly)\n"
+            "/budget — Show/set daily budget (/budget 5.00)\n"
+            "/limit — Show/set token limit (/limit 100k)\n"
+            "/cost — Show pricing for current model\n"
             "/help — Show available commands"
         )
 
