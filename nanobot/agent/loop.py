@@ -409,10 +409,32 @@ class AgentLoop:
                 "/new — Start a new conversation",
                 "/stop — Stop the current task",
                 "/restart — Restart the bot",
+                "/opus — Switch to Claude Opus",
+                "/sonnet — Switch to Claude Sonnet",
+                "/model — Show current model",
                 "/help — Show available commands",
             ]
             return OutboundMessage(
                 channel=msg.channel, chat_id=msg.chat_id, content="\n".join(lines),
+            )
+        if cmd == "/opus":
+            self.model = "claude-opus-4-6"
+            logger.info("Model switched to: {}", self.model)
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Model switched to claude-opus-4-6",
+            )
+        if cmd == "/sonnet":
+            self.model = "claude-sonnet-4-6"
+            logger.info("Model switched to: {}", self.model)
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Model switched to claude-sonnet-4-6",
+            )
+        if cmd == "/model":
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content=f"Current model: {self.model}",
             )
         await self.memory_consolidator.maybe_consolidate_by_tokens(session)
 

@@ -186,6 +186,9 @@ class TelegramChannel(BaseChannel):
         BotCommand("stop", "Stop the current task"),
         BotCommand("help", "Show available commands"),
         BotCommand("restart", "Restart the bot"),
+        BotCommand("opus", "Switch to Claude Opus"),
+        BotCommand("sonnet", "Switch to Claude Sonnet"),
+        BotCommand("model", "Show current model"),
     ]
 
     @classmethod
@@ -265,6 +268,9 @@ class TelegramChannel(BaseChannel):
         self._app.add_handler(CommandHandler("stop", self._forward_command))
         self._app.add_handler(CommandHandler("restart", self._forward_command))
         self._app.add_handler(CommandHandler("help", self._on_help))
+        self._app.add_handler(CommandHandler("opus", self._forward_command))
+        self._app.add_handler(CommandHandler("sonnet", self._forward_command))
+        self._app.add_handler(CommandHandler("model", self._forward_command))
 
         # Add message handler for text, photos, voice, documents
         self._app.add_handler(
@@ -512,6 +518,9 @@ class TelegramChannel(BaseChannel):
             "/new — Start a new conversation\n"
             "/stop — Stop the current task\n"
             "/restart — Restart the bot\n"
+            "/opus — Switch to Claude Opus\n"
+            "/sonnet — Switch to Claude Sonnet\n"
+            "/model — Show current model\n"
             "/help — Show available commands"
         )
 
