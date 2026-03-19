@@ -361,6 +361,21 @@ def _onboard_plugins(config_path: Path) -> None:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
+def _make_usage_tracker(config: Config):
+    """Create a UsageTracker from config, or None if disabled."""
+    if not config.usage.enabled:
+        return None
+    from nanobot.usage.tracker import UsageTracker
+    return UsageTracker(
+        db_path=config.usage.db_path,
+        daily_budget_usd=config.usage.daily_budget_usd,
+        daily_token_limit=config.usage.daily_token_limit,
+        over_budget_action=config.usage.over_budget_action,
+        fallback_model=config.usage.fallback_model,
+        price_overrides=config.usage.price_overrides,
+    )
+
+
 def _make_provider(config: Config):
     """Create the appropriate LLM provider from config."""
     from nanobot.providers.base import GenerationSettings
@@ -484,6 +499,7 @@ def gateway(
     bus = MessageBus()
     provider = _make_provider(config)
     session_manager = SessionManager(config.workspace_path)
+    usage_tracker = _make_usage_tracker(config)
 
     # Create cron service first (callback set after agent creation)
     cron_store_path = get_cron_dir() / "jobs.json"
@@ -505,6 +521,7 @@ def gateway(
         session_manager=session_manager,
         mcp_servers=config.tools.mcp_servers,
         channels_config=config.channels,
+        usage_tracker=usage_tracker,
     )
 
     # Set cron callback (needs agent)
@@ -618,6 +635,10 @@ def gateway(
 
     console.print(f"[green]✓[/green] Heartbeat: every {hb_cfg.interval_s}s")
 
+    if usage_tracker:
+        budget_info = f"${config.usage.daily_budget_usd:.2f}/day" if config.usage.daily_budget_usd else "unlimited"
+        console.print(f"[green]✓[/green] Usage tracking: {budget_info}")
+
     async def run():
         try:
             await cron.start()
@@ -672,6 +693,7 @@ def agent(
 
     bus = MessageBus()
     provider = _make_provider(config)
+    usage_tracker = _make_usage_tracker(config)
 
     # Create cron service for tool usage (no callback needed for CLI unless running)
     cron_store_path = get_cron_dir() / "jobs.json"
@@ -696,6 +718,7 @@ def agent(
         restrict_to_workspace=config.tools.restrict_to_workspace,
         mcp_servers=config.tools.mcp_servers,
         channels_config=config.channels,
+        usage_tracker=usage_tracker,
     )
 
     # Shared reference for progress callbacks
