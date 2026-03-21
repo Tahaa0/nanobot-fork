@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+from loguru import logger
+
 # {model_keyword: {"input": price_per_1M, "output": price_per_1M}}
 # We match by substring so "claude-opus-4" covers claude-opus-4-5, claude-opus-4-6, etc.
 MODEL_PRICES: dict[str, dict[str, float]] = {
@@ -44,15 +49,79 @@ MODEL_PRICES: dict[str, dict[str, float]] = {
     "llama-4-scout": {"input": 0.18, "output": 0.33},
 }
 
+# Validation limits — reject obviously wrong prices
+_MAX_PRICE_PER_1M = 500.0
+
+
+def _validate_price_entry(key: str, entry: dict) -> bool:
+    """Validate a single price entry. Returns True if valid."""
+    if not isinstance(entry, dict):
+        logger.warning("prices.json: '{}' value is not an object, skipping", key)
+        return False
+    if "input" not in entry or "output" not in entry:
+        logger.warning("prices.json: '{}' missing 'input' or 'output' field, skipping", key)
+        return False
+    for field in ("input", "output"):
+        val = entry[field]
+        if not isinstance(val, (int, float)):
+            logger.warning("prices.json: '{}'.{} is not a number, skipping", key, field)
+            return False
+        if val < 0:
+            logger.warning("prices.json: '{}'.{} is negative ({}), skipping", key, field, val)
+            return False
+        if val > _MAX_PRICE_PER_1M:
+            logger.warning("prices.json: '{}'.{} exceeds ${}/1M cap ({}), skipping", key, field, _MAX_PRICE_PER_1M, val)
+            return False
+    return True
+
+
+def load_workspace_prices(workspace: Path | None) -> dict[str, dict[str, float]]:
+    """Load prices.json from the workspace directory.
+
+    Returns a validated dict of model prices, or empty dict if file
+    doesn't exist or has errors.
+    """
+    if workspace is None:
+        return {}
+
+    prices_file = workspace / "prices.json"
+    if not prices_file.exists():
+        return {}
+
+    try:
+        raw = json.loads(prices_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning("Failed to load {}: {}", prices_file, exc)
+        return {}
+
+    if not isinstance(raw, dict):
+        logger.warning("prices.json: expected a JSON object, got {}", type(raw).__name__)
+        return {}
+
+    validated: dict[str, dict[str, float]] = {}
+    for key, entry in raw.items():
+        if _validate_price_entry(key, entry):
+            validated[key] = {"input": float(entry["input"]), "output": float(entry["output"])}
+
+    if validated:
+        logger.info("Loaded {} model price(s) from {}", len(validated), prices_file)
+
+    return validated
+
 
 def lookup_price(
     model: str,
     overrides: dict[str, dict[str, float]] | None = None,
+    workspace_prices: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, float] | None:
     """Find pricing for a model name. Returns {"input": ..., "output": ...} or None.
 
-    Checks overrides first, then matches by substring against the built-in table.
-    Longer keyword matches win (so "claude-opus-4" beats "claude-3" for "claude-opus-4-6").
+    Priority order (highest to lowest):
+      1. config price_overrides (exact match)
+      2. workspace prices.json (exact match, then substring)
+      3. hardcoded MODEL_PRICES (substring match)
+
+    Longer substring matches win within each layer.
     """
     model_lower = model.lower()
 
@@ -60,14 +129,28 @@ def lookup_price(
     if "/" in model_lower:
         model_lower = model_lower.split("/", 1)[1]
 
-    # Check user overrides first (exact match)
+    # 1. Config overrides — exact match only
     if overrides:
         for key, price in overrides.items():
             if key.lower() == model_lower:
                 return price
 
-    # Substring match against built-in table, longest match wins
-    best: tuple[int, dict[str, float]] | None = None
+    # 2. Workspace prices — exact match first, then substring
+    if workspace_prices:
+        for key, price in workspace_prices.items():
+            if key.lower() == model_lower:
+                return price
+        # Substring match against workspace prices
+        best: tuple[int, dict[str, float]] | None = None
+        for keyword, price in workspace_prices.items():
+            if keyword.lower() in model_lower:
+                if best is None or len(keyword) > best[0]:
+                    best = (len(keyword), price)
+        if best:
+            return best[1]
+
+    # 3. Hardcoded fallback — substring match, longest wins
+    best = None
     for keyword, price in MODEL_PRICES.items():
         if keyword in model_lower:
             if best is None or len(keyword) > best[0]:
@@ -81,9 +164,10 @@ def estimate_cost(
     prompt_tokens: int,
     completion_tokens: int,
     overrides: dict[str, dict[str, float]] | None = None,
+    workspace_prices: dict[str, dict[str, float]] | None = None,
 ) -> float | None:
     """Estimate cost in USD for a single LLM call. Returns None if model pricing unknown."""
-    price = lookup_price(model, overrides)
+    price = lookup_price(model, overrides, workspace_prices)
     if price is None:
         return None
     return (prompt_tokens * price["input"] + completion_tokens * price["output"]) / 1_000_000

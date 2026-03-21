@@ -373,6 +373,7 @@ def _make_usage_tracker(config: Config):
         over_budget_action=config.usage.over_budget_action,
         fallback_model=config.usage.fallback_model,
         price_overrides=config.usage.price_overrides,
+        workspace=config.workspace_path,
     )
 
 
