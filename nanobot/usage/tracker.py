@@ -9,7 +9,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from nanobot.usage.prices import estimate_cost
+from nanobot.usage.prices import estimate_cost, load_workspace_prices
 
 
 @dataclass
@@ -33,6 +33,7 @@ class UsageTracker:
         over_budget_action: str = "fallback",
         fallback_model: str = "claude-haiku-4-5",
         price_overrides: dict[str, dict[str, float]] | None = None,
+        workspace: Path | None = None,
     ):
         self.db_path = Path(db_path).expanduser()
         self.daily_budget_usd = daily_budget_usd
@@ -40,6 +41,8 @@ class UsageTracker:
         self.over_budget_action = over_budget_action
         self.fallback_model = fallback_model
         self.price_overrides = price_overrides or {}
+        self.workspace = workspace
+        self._workspace_prices = load_workspace_prices(workspace)
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path))
@@ -79,7 +82,7 @@ class UsageTracker:
         """Log a single LLM call. Returns estimated cost or None."""
         now = time.time()
         date = time.strftime("%Y-%m-%d", time.localtime(now))
-        cost = estimate_cost(model, prompt_tokens, completion_tokens, self.price_overrides)
+        cost = estimate_cost(model, prompt_tokens, completion_tokens, self.price_overrides, self._workspace_prices)
 
         self._conn.execute(
             """INSERT INTO usage_log
@@ -202,6 +205,11 @@ class UsageTracker:
             lines.append(f"Token limit: {daily.total_tokens:,} / {self.daily_token_limit:,} ({remaining:,} remaining)")
 
         return "\n".join(lines)
+
+    def reload_prices(self) -> int:
+        """Reload workspace prices.json. Returns number of prices loaded."""
+        self._workspace_prices = load_workspace_prices(self.workspace)
+        return len(self._workspace_prices)
 
     def close(self) -> None:
         """Close the database connection."""

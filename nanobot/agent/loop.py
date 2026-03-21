@@ -630,7 +630,8 @@ class AgentLoop:
     def _handle_cost_command(self, msg: InboundMessage) -> OutboundMessage:
         """Handle /cost — show price for current model."""
         overrides = self.usage_tracker.price_overrides if self.usage_tracker else None
-        price = lookup_price(self.model, overrides)
+        ws_prices = self.usage_tracker._workspace_prices if self.usage_tracker else None
+        price = lookup_price(self.model, overrides, ws_prices)
         if price:
             text = (
                 f"Model: {self.model}\n"
