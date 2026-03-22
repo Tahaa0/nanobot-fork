@@ -275,6 +275,7 @@ class TelegramChannel(BaseChannel):
         self._app.add_handler(CommandHandler("help", self._on_help))
         self._app.add_handler(CommandHandler("opus", self._forward_command))
         self._app.add_handler(CommandHandler("sonnet", self._forward_command))
+        self._app.add_handler(CommandHandler("haiku", self._forward_command))
         self._app.add_handler(CommandHandler("model", self._forward_command))
         self._app.add_handler(CommandHandler("usage", self._forward_command))
         self._app.add_handler(CommandHandler("budget", self._forward_command))
@@ -529,6 +530,7 @@ class TelegramChannel(BaseChannel):
             "/restart — Restart the bot\n"
             "/opus — Switch to Claude Opus\n"
             "/sonnet — Switch to Claude Sonnet\n"
+            "/haiku — Switch to Claude Haiku\n"
             "/model — Show current model\n"
             "/usage — Show today's usage (/usage week for weekly)\n"
             "/budget — Show/set daily budget (/budget 5.00)\n"
