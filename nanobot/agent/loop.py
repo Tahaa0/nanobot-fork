@@ -450,6 +450,7 @@ class AgentLoop:
                 "/restart — Restart the bot",
                 "/opus — Switch to Claude Opus",
                 "/sonnet — Switch to Claude Sonnet",
+                "/haiku — Switch to Claude Haiku",
                 "/model — Show current model",
                 "/usage — Show today's usage (or /usage week)",
                 "/budget — Show/set daily budget (/budget 5.00 or /budget off)",
@@ -473,6 +474,13 @@ class AgentLoop:
             return OutboundMessage(
                 channel=msg.channel, chat_id=msg.chat_id,
                 content="Model switched to claude-sonnet-4-6",
+            )
+        if cmd == "/haiku":
+            self.model = "claude-haiku-4-5-20251001"
+            logger.info("Model switched to: {}", self.model)
+            return OutboundMessage(
+                channel=msg.channel, chat_id=msg.chat_id,
+                content="Model switched to claude-haiku-4-5-20251001",
             )
         if cmd == "/model":
             return OutboundMessage(
