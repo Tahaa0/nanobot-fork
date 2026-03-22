@@ -188,6 +188,7 @@ class TelegramChannel(BaseChannel):
         BotCommand("restart", "Restart the bot"),
         BotCommand("opus", "Switch to Claude Opus"),
         BotCommand("sonnet", "Switch to Claude Sonnet"),
+        BotCommand("haiku", "Switch to Claude Haiku"),
         BotCommand("model", "Show current model"),
         BotCommand("usage", "Show today's usage"),
         BotCommand("budget", "Show/set daily budget"),
